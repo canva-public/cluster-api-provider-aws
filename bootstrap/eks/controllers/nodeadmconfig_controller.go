@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
+	"sigs.k8s.io/yaml"
 
 	infrav1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	eksbootstrapv1 "sigs.k8s.io/cluster-api-provider-aws/v2/bootstrap/eks/api/v1beta2"
@@ -398,16 +399,101 @@ func (r *NodeadmConfigReconciler) reconcileHybridNode(ctx context.Context, clust
 		return ctrl.Result{}, err
 	}
 
-	// Resolve files
-	fileResolver := FileResolver{Client: r.Client}
-	files, err := fileResolver.ResolveFiles(ctx, config.Namespace, config.Spec.Files)
+	// Determine which userdata generation path to use
+	var userDataScript []byte
+
+	if config.Spec.Hybrid.CustomUserData != nil {
+		// Custom template mode - user provides their own template
+		log.Info("Generating custom hybrid userdata from user-provided template",
+			"cluster", controlPlane.Spec.EKSClusterName,
+			"region", controlPlane.Spec.Region)
+		userDataScript, err = r.generateCustomHybridUserdata(config, controlPlane, activationID, activationCode)
+	} else {
+		// Default nodeadm mode - generate MIME multipart userdata
+		log.Info("Generating hybrid nodeadm userdata",
+			"cluster", controlPlane.Spec.EKSClusterName,
+			"region", controlPlane.Spec.Region)
+		userDataScript, err = r.generateNodeadmHybridUserdata(ctx, config, controlPlane, activationID, activationCode)
+	}
+
 	if err != nil {
-		log.Info("Failed to resolve files for user data")
+		log.Error(err, "Failed to create hybrid node join configuration")
 		v1beta1conditions.MarkFalse(config,
 			eksbootstrapv1.DataSecretAvailableCondition,
 			eksbootstrapv1.DataSecretGenerationFailedReason,
-			clusterv1beta1.ConditionSeverityWarning, "%s", err.Error())
+			clusterv1beta1.ConditionSeverityWarning, "")
 		return ctrl.Result{}, err
+	}
+
+	// Store userdata as secret
+	if err := r.storeBootstrapData(ctx, cluster, config, userDataScript); err != nil {
+		log.Error(err, "Failed to store bootstrap data")
+		v1beta1conditions.MarkFalse(config,
+			eksbootstrapv1.DataSecretAvailableCondition,
+			eksbootstrapv1.DataSecretGenerationFailedReason,
+			clusterv1beta1.ConditionSeverityWarning, "")
+		return ctrl.Result{}, err
+	}
+
+	v1beta1conditions.MarkTrue(config, eksbootstrapv1.DataSecretAvailableCondition)
+	return ctrl.Result{}, nil
+}
+
+// generateCustomHybridUserdata generates userdata from a user-provided template.
+// This completely replaces the default nodeadm MIME multipart userdata generation.
+func (r *NodeadmConfigReconciler) generateCustomHybridUserdata(
+	config *eksbootstrapv1.NodeadmConfig,
+	controlPlane *ekscontrolplanev1.AWSManagedControlPlane,
+	activationID, activationCode string,
+) ([]byte, error) {
+	customInput := &userdata.CustomHybridInput{
+		ClusterName:    controlPlane.Spec.EKSClusterName,
+		Region:         controlPlane.Spec.Region,
+		ActivationID:   activationID,
+		ActivationCode: activationCode,
+	}
+
+	// Add Kubernetes version if specified
+	if controlPlane.Spec.Version != nil {
+		customInput.KubernetesVersion = *controlPlane.Spec.Version
+	}
+
+	// Add optional kubelet configuration
+	if config.Spec.Kubelet != nil {
+		customInput.KubeletFlags = config.Spec.Kubelet.Flags
+		if config.Spec.Kubelet.Config != nil {
+			// Convert RawExtension to YAML string for easier template use
+			yamlStr, err := rawExtensionToYAML(config.Spec.Kubelet.Config)
+			if err != nil {
+				return nil, fmt.Errorf("failed to convert kubelet config to YAML: %w", err)
+			}
+			customInput.KubeletConfig = yamlStr
+		}
+	}
+
+	// Add optional containerd configuration
+	if config.Spec.Containerd != nil {
+		customInput.ContainerdConfig = config.Spec.Containerd.Config
+	}
+
+	return userdata.NewCustomHybridUserdata(
+		config.Spec.Hybrid.CustomUserData.Template,
+		customInput,
+	)
+}
+
+// generateNodeadmHybridUserdata generates the default nodeadm MIME multipart userdata.
+func (r *NodeadmConfigReconciler) generateNodeadmHybridUserdata(
+	ctx context.Context,
+	config *eksbootstrapv1.NodeadmConfig,
+	controlPlane *ekscontrolplanev1.AWSManagedControlPlane,
+	activationID, activationCode string,
+) ([]byte, error) {
+	// Resolve files from secrets if needed
+	fileResolver := FileResolver{Client: r.Client}
+	files, err := fileResolver.ResolveFiles(ctx, config.Namespace, config.Spec.Files)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve files for user data: %w", err)
 	}
 
 	// Build hybrid node input
@@ -437,33 +523,34 @@ func (r *NodeadmConfigReconciler) reconcileHybridNode(ctx context.Context, clust
 		hybridInput.ContainerdConfig = config.Spec.Containerd.Config
 	}
 
-	log.Info("Generating hybrid nodeadm userdata",
-		"cluster", controlPlane.Spec.EKSClusterName,
-		"region", controlPlane.Spec.Region)
+	return userdata.NewHybridNodeadmUserdata(hybridInput)
+}
 
-	// Generate userdata
-	userDataScript, err := userdata.NewHybridNodeadmUserdata(hybridInput)
-	if err != nil {
-		log.Error(err, "Failed to create hybrid node join configuration")
-		v1beta1conditions.MarkFalse(config,
-			eksbootstrapv1.DataSecretAvailableCondition,
-			eksbootstrapv1.DataSecretGenerationFailedReason,
-			clusterv1beta1.ConditionSeverityWarning, "")
-		return ctrl.Result{}, err
+// rawExtensionToYAML converts a RawExtension to a YAML string.
+func rawExtensionToYAML(r *runtime.RawExtension) (string, error) {
+	if r == nil {
+		return "", nil
 	}
-
-	// Store userdata as secret
-	if err := r.storeBootstrapData(ctx, cluster, config, userDataScript); err != nil {
-		log.Error(err, "Failed to store bootstrap data")
-		v1beta1conditions.MarkFalse(config,
-			eksbootstrapv1.DataSecretAvailableCondition,
-			eksbootstrapv1.DataSecretGenerationFailedReason,
-			clusterv1beta1.ConditionSeverityWarning, "")
-		return ctrl.Result{}, err
+	if r.Object != nil {
+		b, err := yaml.Marshal(r.Object)
+		if err != nil {
+			return "", fmt.Errorf("failed to marshal object to YAML: %w", err)
+		}
+		return string(b), nil
 	}
-
-	v1beta1conditions.MarkTrue(config, eksbootstrapv1.DataSecretAvailableCondition)
-	return ctrl.Result{}, nil
+	if len(r.Raw) == 0 {
+		return "", nil
+	}
+	// Try to convert from JSON to YAML first
+	if yb, err := yaml.JSONToYAML(r.Raw); err == nil {
+		return string(yb), nil
+	}
+	// If it's already YAML, just return it
+	var temp interface{}
+	if err := yaml.Unmarshal(r.Raw, &temp); err == nil {
+		return string(r.Raw), nil
+	}
+	return "", fmt.Errorf("raw extension is neither valid JSON nor YAML")
 }
 
 // getOrCreateSSMActivation retrieves or creates SSM activation credentials.

@@ -61,6 +61,59 @@ type HybridOptions struct {
 	// This is required for hybrid node support.
 	// +kubebuilder:validation:Required
 	SSM *HybridSSMOptions `json:"ssm"`
+
+	// CustomUserData allows providing a custom userdata template with variable interpolation.
+	// When specified, the default nodeadm MIME multipart userdata generation is completely
+	// replaced with the user-provided template. The template uses Go text/template syntax.
+	// This is useful for hybrid nodes in environments where cloud-init or the standard
+	// bootstrap approach is not suitable.
+	// +optional
+	CustomUserData *CustomUserDataOptions `json:"customUserData,omitempty"`
+}
+
+// CustomUserDataOptions defines a custom userdata template for hybrid nodes.
+// When specified, the user-provided template completely replaces the default
+// nodeadm MIME multipart userdata generation.
+type CustomUserDataOptions struct {
+	// Template is a Go text/template format string that will be rendered with
+	// available runtime variables. The output is stored as-is in the bootstrap secret.
+	//
+	// Available template variables:
+	//   - {{.ClusterName}}        - EKS cluster name
+	//   - {{.Region}}             - AWS region
+	//   - {{.KubernetesVersion}}  - Kubernetes version (e.g., "1.34")
+	//   - {{.ActivationID}}       - SSM activation ID
+	//   - {{.ActivationCode}}     - SSM activation code
+	//   - {{.KubeletFlags}}       - []string of kubelet flags (if configured)
+	//   - {{.KubeletConfig}}      - string of kubelet config YAML (if configured)
+	//   - {{.ContainerdConfig}}   - string of containerd config (if configured)
+	//
+	// Template functions available:
+	//   - {{Indent N .Content}}      - Indent content by N spaces
+	//   - {{join .Slice ","}}        - Join slice with delimiter
+	//   - {{base64Encode .Data}}     - Base64 encode data
+	//   - {{default "val" .Var}}     - Return default if Var is empty
+	//   - {{trimSpace .Content}}     - Trim leading/trailing whitespace
+	//
+	// Example template:
+	//   #!/bin/bash
+	//   cat <<EOF > /etc/nodeadm/config.yaml
+	//   apiVersion: node.eks.aws/v1alpha1
+	//   kind: NodeConfig
+	//   spec:
+	//     cluster:
+	//       name: {{.ClusterName}}
+	//       region: {{.Region}}
+	//     hybrid:
+	//       ssm:
+	//         activationId: {{.ActivationID}}
+	//         activationCode: {{.ActivationCode}}
+	//   EOF
+	//   /usr/local/bin/nodeadm init -c file:///etc/nodeadm/config.yaml
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Template string `json:"template"`
 }
 
 // HybridSSMOptions configures SSM activation-based authentication for hybrid nodes.
