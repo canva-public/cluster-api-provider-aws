@@ -28,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/aws/smithy-go"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 
 	infrav1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 )
@@ -65,6 +66,10 @@ const (
 	// TagKeyManaged is the tag key indicating the resource is managed by CAPA.
 	// Uses the standard CAPA provider prefix.
 	TagKeyManaged = infrav1.NameAWSProviderPrefix + "managed"
+	// TagKeyMachine is the tag key for the Machine name that owns this activation.
+	// Uses the cluster-api standard annotation key so the activation can be mapped
+	// back to its owning Machine across the CAPI ecosystem.
+	TagKeyMachine = clusterv1.MachineAnnotation
 )
 
 // HybridActivationParams contains parameters for creating an SSM hybrid activation.
@@ -95,6 +100,11 @@ type HybridActivationParams struct {
 
 	// ConfigName is the name of the NodeadmConfig.
 	ConfigName string
+
+	// MachineName is the name of the Machine that owns this bootstrap config.
+	// When set, a tag with key TagKeyMachine is added to the activation so the
+	// activation can be mapped back to its owning Machine.
+	MachineName string
 }
 
 // HybridActivationResult contains the result of creating an SSM activation.
@@ -148,6 +158,12 @@ func (s *Service) CreateHybridActivation(ctx context.Context, params *HybridActi
 		tags = append(tags, ssmtypes.Tag{
 			Key:   aws.String(TagKeyNodeadmConfig),
 			Value: aws.String(fmt.Sprintf("%s/%s", params.Namespace, params.ConfigName)),
+		})
+	}
+	if params.MachineName != "" {
+		tags = append(tags, ssmtypes.Tag{
+			Key:   aws.String(TagKeyMachine),
+			Value: aws.String(params.MachineName),
 		})
 	}
 	tags = append(tags, ssmtypes.Tag{

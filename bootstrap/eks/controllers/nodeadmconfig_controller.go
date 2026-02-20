@@ -388,7 +388,7 @@ func (r *NodeadmConfigReconciler) reconcileHybridNode(ctx context.Context, clust
 	log.Info("Control plane is ready, proceeding with hybrid node userdata generation")
 
 	// Get or create SSM activation
-	activationID, activationCode, err := r.getOrCreateSSMActivation(ctx, cluster, controlPlane, config)
+	activationID, activationCode, err := r.getOrCreateSSMActivation(ctx, cluster, controlPlane, config, configOwner)
 	if err != nil {
 		log.Error(err, "Failed to get or create SSM activation")
 		v1beta1conditions.MarkFalse(config,
@@ -554,7 +554,7 @@ func rawExtensionToYAML(r *runtime.RawExtension) (string, error) {
 }
 
 // getOrCreateSSMActivation retrieves or creates SSM activation credentials.
-func (r *NodeadmConfigReconciler) getOrCreateSSMActivation(ctx context.Context, cluster *clusterv1.Cluster, controlPlane *ekscontrolplanev1.AWSManagedControlPlane, config *eksbootstrapv1.NodeadmConfig) (string, string, error) {
+func (r *NodeadmConfigReconciler) getOrCreateSSMActivation(ctx context.Context, cluster *clusterv1.Cluster, controlPlane *ekscontrolplanev1.AWSManagedControlPlane, config *eksbootstrapv1.NodeadmConfig, configOwner *bsutil.ConfigOwner) (string, string, error) {
 	log := logger.FromContext(ctx)
 
 	if config.Spec.Hybrid == nil || config.Spec.Hybrid.SSM == nil {
@@ -620,6 +620,7 @@ func (r *NodeadmConfigReconciler) getOrCreateSSMActivation(ctx context.Context, 
 		ClusterName:       cluster.Name,
 		Namespace:         config.Namespace,
 		ConfigName:        config.Name,
+		MachineName:       configOwner.GetName(),
 		Description:       fmt.Sprintf("CAPA hybrid node activation for %s/%s", config.Namespace, config.Name),
 	}
 

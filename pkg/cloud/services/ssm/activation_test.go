@@ -143,6 +143,7 @@ func TestCreateHybridActivation(t *testing.T) {
 				ClusterName:         "test-cluster",
 				Namespace:           "default",
 				ConfigName:          "test-config",
+				MachineName:         "test-machine",
 				Tags: infrav1.Tags{
 					"Environment": "test",
 					"Team":        "platform",
@@ -168,6 +169,9 @@ func TestCreateHybridActivation(t *testing.T) {
 						}
 						if tagMap[TagKeyNodeadmConfig] != "default/test-config" {
 							t.Errorf("expected nodeadmconfig tag to be set")
+						}
+						if tagMap[TagKeyMachine] != "test-machine" {
+							t.Errorf("expected machine tag to be set, got %q", tagMap[TagKeyMachine])
 						}
 						if tagMap["Environment"] != "test" {
 							t.Errorf("expected Environment tag to be set")
@@ -366,6 +370,7 @@ func TestHybridActivationTagGeneration(t *testing.T) {
 		ClusterName:       "my-cluster",
 		Namespace:         "kube-system",
 		ConfigName:        "my-nodeadm-config",
+		MachineName:       "my-machine",
 		Tags: infrav1.Tags{
 			"custom-tag": "custom-value",
 		},
@@ -384,6 +389,7 @@ func TestHybridActivationTagGeneration(t *testing.T) {
 	g.Expect(tagMap).To(HaveKeyWithValue(infrav1.ClusterTagKey("my-cluster"), string(infrav1.ResourceLifecycleOwned)))
 	g.Expect(tagMap).To(HaveKeyWithValue(TagKeyNodeadmConfig, "kube-system/my-nodeadm-config"))
 	g.Expect(tagMap).To(HaveKeyWithValue(TagKeyManaged, "true"))
+	g.Expect(tagMap).To(HaveKeyWithValue(TagKeyMachine, "my-machine"))
 
 	// Verify custom tag
 	g.Expect(tagMap).To(HaveKeyWithValue("custom-tag", "custom-value"))
